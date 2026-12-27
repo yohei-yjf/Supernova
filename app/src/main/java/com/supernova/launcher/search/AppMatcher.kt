@@ -5,8 +5,9 @@ package com.supernova.launcher.search
 // bolding shows each: a query may start at any
 // word ("cal" finds Google Calendar), may run across word starts ("pla"
 // finds Pro Launcher as P + La, "ym" YouTube Music), and may be one typo
-// off ("pla" finds Olauncher). Tiers rank the results; ranges say which
-// letters to embolden.
+// off ("pla" finds Olauncher). What a language adds, such as names found by
+// their reading, is in SearchLanguages. Tiers rank the results; ranges say
+// which letters to embolden.
 object AppMatcher {
 
     // Lower tier = better. Ranges are char indices into the label.
@@ -38,9 +39,14 @@ object AppMatcher {
     }
 
     fun match(label: String, query: String): Match? {
-        val q = query.trim().lowercase()
+        val folded = SearchLanguages.fold(label.lowercase())
+        val found = matchFolded(folded.text, SearchLanguages.fold(query.trim().lowercase()).text) ?: return null
+        return Match(found.tier, found.ranges.map(folded::original))
+    }
+
+    // l and q: already lower case and folded.
+    private fun matchFolded(l: String, q: String): Match? {
         if (q.isEmpty()) return null
-        val l = label.lowercase()
         if (l.startsWith(q)) return Match(TIER_PREFIX, listOf(0 until q.length))
         val starts = wordStarts(l)
         for (s in starts) {
@@ -48,9 +54,29 @@ object AppMatcher {
         }
         val at = l.indexOf(q)
         if (at >= 0) return Match(TIER_SUBSTRING, listOf(at until at + q.length))
+        bySound(l, starts, q)?.let { return it }
         runsFrom(l, starts, 0, q, 0)?.let { return Match(TIER_LOOSE, it) }
         if (q.length >= TYPO_MIN_CHARS) oneTypo(l, starts, q)?.let { return Match(TIER_TYPO, listOf(it)) }
         return null
+    }
+
+    // A name found by how it is said, ranked by where that stands like any
+    // other match. One sound is too little inside a word: it would find most
+    // names.
+    private fun bySound(l: String, starts: List<Int>, q: String): Match? =
+        SearchLanguages.all.filter { it.canRead(l) }.firstNotNullOfOrNull { language ->
+            val spoken = language.spoken(q)
+            (starts + l.indices).firstNotNullOfOrNull { s ->
+                spoken.filter { it.length > 1 || s in starts }
+                    .firstNotNullOfOrNull { language.endOfSpoken(l, s, it) }
+                    ?.let { end -> Match(tierAt(s, starts), listOf(s until end)) }
+            }
+        }
+
+    private fun tierAt(at: Int, starts: List<Int>): Int = when (at) {
+        0 -> TIER_PREFIX
+        in starts -> TIER_WORD_PREFIX
+        else -> TIER_SUBSTRING
     }
 
     private fun isSeparator(c: Char): Boolean = c == ' ' || c == '-' || c == '_' || c == '.' || c == '&' || c == '+' || c == '/'
